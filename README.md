@@ -107,23 +107,28 @@ per route, so a stop with many lines and no filter costs many requests per poll.
 
 ### Bus and light rail
 
-One sensor per tracked line: `sensor.bus_station_{station}_line_{line}`
-(light rail uses `light_rail_station_…`).
+One sensor per tracked line: `sensor.bus_{stop}_line_{line}`, where `{stop}`
+is the number on the stop sign (light rail uses `light_rail_…`). Sensors added
+before 1.1.5 keep their old ids (`sensor.bus_station_…`). The sensors sit
+under a device named after the station.
 
 **State** — minutes until the next arrival, e.g. `7`. The state is `unknown`
 when no upcoming departures are known (outside service hours, or the line does
 not currently serve the stop), and `unavailable` when the last update failed.
+The `status` attribute tells the first case apart: `no_service` when the last
+poll worked but the line has no upcoming arrival, `active` otherwise.
 
 **Attributes**
 
 ```yaml
+status: active
 line_number: "249"
 station_id: "24068"
 station_name: "ת. רכבת תל אביב - סבידור/דרך נמיר"
 direction: "כפר סבא_תחנה מרכזית"
 real_time: false
 next_arrival: "2026-08-19T21:12:00+03:00"
-last_update: "2026-08-19T21:00:24+03:00"
+last_update: "2026-08-19T21:00:24+03:00"  # last successful poll
 upcoming_arrivals:
   - arrival_time: "2026-08-19T21:12:00+03:00"
     minutes_until: 12
@@ -138,14 +143,16 @@ scheduled rather than live-tracked.
 
 ### Trains
 
-One sensor per route: `sensor.train_route_{from}_{to}_next_train`
+One sensor per route: `sensor.train_{from}_{to}`, using the station codes
+(older sensors keep `sensor.train_route_…_next_train`).
 
 **State** — minutes until the next departure, or `unknown` when no departures
-are known and `unavailable` after a failed update.
+are known (`status: no_service`) and `unavailable` after a failed update.
 
 **Attributes**
 
 ```yaml
+status: active
 from_station: "3600"
 to_station: "7320"
 from_station_name: "Tel Aviv-University"
@@ -173,11 +180,11 @@ Display public transport times using the built-in entities card:
 type: entities
 title: Public Transport
 entities:
-  - entity: sensor.bus_station_azrieli_center_line_249
+  - entity: sensor.bus_24068_line_249
     name: Bus 249
-  - entity: sensor.light_rail_station_central_station_line_1
+  - entity: sensor.light_rail_21330_line_1
     name: Light Rail 1
-  - entity: sensor.train_route_tel_aviv_center_haifa_center_next_train
+  - entity: sensor.train_3600_7320
     name: Train to Haifa
 ```
 
@@ -195,17 +202,17 @@ automation:
   - alias: "Bus 249 Approaching"
     trigger:
       - platform: numeric_state
-        entity_id: sensor.bus_station_azrieli_center_line_249
+        entity_id: sensor.bus_24068_line_249
         below: 10
     condition:
       - condition: numeric_state
-        entity_id: sensor.bus_station_azrieli_center_line_249
+        entity_id: sensor.bus_24068_line_249
         above: 0
     action:
       - service: notify.mobile_app_your_phone
         data:
           title: "Bus 249 Approaching"
-          message: "Bus arrives in {{ states('sensor.bus_station_azrieli_center_line_249') }} minutes"
+          message: "Bus arrives in {{ states('sensor.bus_24068_line_249') }} minutes"
 ```
 
 ### Automation: Train Departure Notification
@@ -217,16 +224,16 @@ automation:
   - alias: "Train to Haifa Departing Soon"
     trigger:
       - platform: numeric_state
-        entity_id: sensor.train_route_tel_aviv_center_haifa_center_next_train
+        entity_id: sensor.train_3600_7320
         below: 15
     action:
       - service: notify.mobile_app_your_phone
         data:
           title: "Train Departing Soon"
           message: >
-            Train to {{ state_attr('sensor.train_route_tel_aviv_center_haifa_center_next_train', 'to_station_name') }}
-            departs in {{ states('sensor.train_route_tel_aviv_center_haifa_center_next_train') }} minutes.
-            Journey time: {{ state_attr('sensor.train_route_tel_aviv_center_haifa_center_next_train', 'duration_minutes') }} min
+            Train to {{ state_attr('sensor.train_3600_7320', 'to_station_name') }}
+            departs in {{ states('sensor.train_3600_7320') }} minutes.
+            Journey time: {{ state_attr('sensor.train_3600_7320', 'duration_minutes') }} min
 ```
 
 ### Automation: Turn On Lights When Bus is Near
@@ -238,7 +245,7 @@ automation:
   - alias: "Prepare to Leave - Bus Approaching"
     trigger:
       - platform: numeric_state
-        entity_id: sensor.bus_station_azrieli_center_line_249
+        entity_id: sensor.bus_24068_line_249
         below: 5
     action:
       - service: light.turn_on
@@ -246,7 +253,7 @@ automation:
           entity_id: light.hallway
       - service: notify.mobile_app_your_phone
         data:
-          message: "Time to leave! Bus 249 in {{ states('sensor.bus_station_azrieli_center_line_249') }} min"
+          message: "Time to leave! Bus 249 in {{ states('sensor.bus_24068_line_249') }} min"
 ```
 
 ### Template Sensor: Next Bus Across Multiple Lines
@@ -259,7 +266,7 @@ template:
       - name: "Next Bus Home"
         state: >
           {% set lines = [
-            states('sensor.bus_station_azrieli_center_line_249'),
+            states('sensor.bus_24068_line_249'),
             states('sensor.bus_station_azrieli_center_line_40'),
             states('sensor.bus_station_azrieli_center_line_605')
           ] %}
@@ -287,7 +294,7 @@ automation:
     action:
       - service: israel_transportation.refresh_data
         data:
-          entity_id: sensor.bus_station_azrieli_center_line_249
+          entity_id: sensor.bus_24068_line_249
 ```
 
 ### Automation: Dynamic Line Updates
@@ -303,7 +310,7 @@ automation:
     action:
       - service: israel_transportation.update_lines
         data:
-          entity_id: sensor.bus_station_azrieli_center_line_249
+          entity_id: sensor.bus_24068_line_249
           lines: "249, 40, 189"  # Morning express lines
 
   - alias: "Update Bus Lines for Evening Commute"
@@ -313,7 +320,7 @@ automation:
     action:
       - service: israel_transportation.update_lines
         data:
-          entity_id: sensor.bus_station_azrieli_center_line_249
+          entity_id: sensor.bus_24068_line_249
           lines: "249, 40, 605"  # Evening lines
 ```
 
@@ -331,23 +338,23 @@ script:
       - choose:
           - conditions:
               - condition: numeric_state
-                entity_id: sensor.bus_station_azrieli_center_line_249
+                entity_id: sensor.bus_24068_line_249
                 below: 5
             sequence:
               - service: notify.mobile_app_your_phone
                 data:
                   title: "Hurry!"
-                  message: "Bus arrives in {{ states('sensor.bus_station_azrieli_center_line_249') }} minutes!"
+                  message: "Bus arrives in {{ states('sensor.bus_24068_line_249') }} minutes!"
                   data:
                     priority: high
           - conditions:
               - condition: numeric_state
-                entity_id: sensor.bus_station_azrieli_center_line_249
+                entity_id: sensor.bus_24068_line_249
                 above: 15
             sequence:
               - service: notify.mobile_app_your_phone
                 data:
-                  message: "You have {{ states('sensor.bus_station_azrieli_center_line_249') }} minutes. No rush!"
+                  message: "You have {{ states('sensor.bus_24068_line_249') }} minutes. No rush!"
 ```
 
 For more examples including train and light rail configurations, see [examples/configuration_examples.yaml](examples/configuration_examples.yaml).
@@ -365,7 +372,7 @@ Force an immediate refresh, for when you want current times before deciding some
 ```yaml
 action: israel_transportation.refresh_data
 data:
-  entity_id: sensor.bus_station_azrieli_center_line_249
+  entity_id: sensor.bus_24068_line_249
 ```
 
 ### `israel_transportation.update_lines`
@@ -381,7 +388,7 @@ Bus and light rail only.
 ```yaml
 action: israel_transportation.update_lines
 data:
-  entity_id: sensor.bus_station_azrieli_center_line_249
+  entity_id: sensor.bus_24068_line_249
   lines: "249, 40, 605"
 ```
 

@@ -7,7 +7,10 @@ from datetime import datetime, timedelta
 from typing import Any, Optional
 
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.helpers.update_coordinator import (
+    TimestampDataUpdateCoordinator,
+    UpdateFailed,
+)
 from homeassistant.util import dt as dt_util
 
 from israelrailapi.api import GetRoutesApi
@@ -30,7 +33,7 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 
-class SilentBusCoordinator(DataUpdateCoordinator):
+class SilentBusCoordinator(TimestampDataUpdateCoordinator):
     """Class to manage fetching Israel Transportation data."""
 
     def __init__(
