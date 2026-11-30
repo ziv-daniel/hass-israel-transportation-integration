@@ -85,6 +85,12 @@ ATTR_DIRECTION: Final = "direction"
 ATTR_UPCOMING_ARRIVALS: Final = "upcoming_arrivals"
 ATTR_LAST_UPDATE: Final = "last_update"
 ATTR_ATTRIBUTION: Final = "attribution"
+ATTR_STATUS: Final = "status"
+
+# Values of ATTR_STATUS. "no_service" = the last poll succeeded but the line
+# has no upcoming arrival (e.g. after the last bus of the night).
+STATUS_ACTIVE: Final = "active"
+STATUS_NO_SERVICE: Final = "no_service"
 
 # Attribution
 ATTRIBUTION: Final = "Data provided by Israel Ministry of Transportation"

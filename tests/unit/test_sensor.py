@@ -7,6 +7,13 @@ from unittest.mock import MagicMock
 
 from homeassistant.core import HomeAssistant
 
+from custom_components.israel_transportation.const import (
+    ATTR_LAST_UPDATE,
+    ATTR_STATUS,
+    ATTR_UPCOMING_ARRIVALS,
+    STATUS_ACTIVE,
+    STATUS_NO_SERVICE,
+)
 from custom_components.israel_transportation.sensor import (
     SilentBusSensor,
     SilentBusTrainSensor,
@@ -161,7 +168,7 @@ class TestSilentBusSensor:
 
         device_info = sensor.device_info
 
-        assert device_info["name"] == "Bus Station Test Station"
+        assert device_info["name"] == "Test Station"
         assert ("israel_transportation", "24068") in device_info["identifiers"]
 
     async def test_unavailable(self, hass: HomeAssistant):
@@ -344,7 +351,7 @@ class TestSilentBusTrainSensor:
         )
 
         device_info = sensor.device_info
-        assert "Train Route" in device_info["name"]
+        assert device_info["name"] == "Sderot → Tel Aviv Savidor"
         assert (
             "israel_transportation",
             "train_9600_3700",
@@ -364,3 +371,88 @@ class TestSilentBusTrainSensor:
         )
 
         assert sensor.available is False
+
+
+# ---------------------------------------------------------------------------
+# Shared behaviour (#77)
+# ---------------------------------------------------------------------------
+
+
+def _train_sensor(coordinator) -> SilentBusTrainSensor:
+    return SilentBusTrainSensor(
+        coordinator=coordinator,
+        from_station="9600",
+        to_station="3700",
+        from_station_name="Sderot",
+        to_station_name="Tel Aviv Savidor",
+    )
+
+
+class TestSensorStatusAndRecorder:
+    """Status attribute, poll timestamp and recorder exclusions."""
+
+    async def test_train_status_no_service_without_departures(
+        self, hass: HomeAssistant
+    ):
+        """A train route with no departure reports no_service and no state."""
+        coordinator = MagicMock()
+        coordinator.get_next_arrival = MagicMock(return_value=None)
+        coordinator.get_line_data = MagicMock(return_value=None)
+        sensor = _train_sensor(coordinator)
+
+        assert sensor.native_value is None
+        assert sensor.extra_state_attributes[ATTR_STATUS] == STATUS_NO_SERVICE
+        assert "duration_minutes" not in sensor.extra_state_attributes
+
+    async def test_train_status_active_with_departure(self, hass: HomeAssistant):
+        """A train route with a departure reports active."""
+        departure = {
+            "minutes_until": 3,
+            "arrival_time": datetime.now().isoformat(),
+            "is_realtime": False,
+            "direction": "Tel Aviv Savidor",
+            "duration_minutes": 45,
+        }
+        coordinator = MagicMock()
+        coordinator.get_next_arrival = MagicMock(return_value=departure)
+        coordinator.get_line_data = MagicMock(return_value=[departure])
+
+        attributes = _train_sensor(coordinator).extra_state_attributes
+
+        assert attributes[ATTR_STATUS] == STATUS_ACTIVE
+
+    async def test_last_update_is_none_before_first_successful_poll(
+        self, hass: HomeAssistant
+    ):
+        """No successful poll yet means no last_update time, not render time."""
+        coordinator = MagicMock()
+        coordinator.get_next_arrival = MagicMock(return_value=None)
+        coordinator.get_line_data = MagicMock(return_value=None)
+        coordinator.last_update_success_time = None
+
+        attributes = _train_sensor(coordinator).extra_state_attributes
+
+        assert attributes[ATTR_LAST_UPDATE] is None
+
+    async def test_volatile_attributes_are_not_recorded(self, hass: HomeAssistant):
+        """upcoming_arrivals and last_update change every poll; keep them out of the DB."""
+        sensor = _train_sensor(MagicMock())
+
+        assert {
+            ATTR_UPCOMING_ARRIVALS,
+            ATTR_LAST_UPDATE,
+        } <= sensor._unrecorded_attributes
+        assert sensor.state_class is None
+
+    async def test_no_hardcoded_name_overrides_translation(self, hass: HomeAssistant):
+        """Names come from translation_key; a hardcoded _attr_name would hide Hebrew."""
+        bus = SilentBusSensor(
+            coordinator=MagicMock(),
+            station_id="24068",
+            station_name="Test Station",
+            line_number="249",
+        )
+
+        for sensor in (bus, _train_sensor(MagicMock())):
+            assert not hasattr(sensor, "_attr_name")
+            assert sensor.translation_key is not None

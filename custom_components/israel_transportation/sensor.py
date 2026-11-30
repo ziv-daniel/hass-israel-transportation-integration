@@ -3,18 +3,15 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Optional
+from typing import Any
 
-from homeassistant.components.sensor import (
-    SensorDeviceClass,
-    SensorEntity,
-    SensorStateClass,
-)
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from homeassistant.util import dt as dt_util
+from homeassistant.util import slugify
 
 from .const import (
     ATTR_ATTRIBUTION,
@@ -25,6 +22,7 @@ from .const import (
     ATTR_REAL_TIME,
     ATTR_STATION_ID,
     ATTR_STATION_NAME,
+    ATTR_STATUS,
     ATTR_UPCOMING_ARRIVALS,
     ATTRIBUTION_GOV,
     ATTRIBUTION_RAIL,
@@ -37,6 +35,8 @@ from .const import (
     CONF_TO_STATION_NAME,
     CONF_TRANSPORT_TYPE,
     DOMAIN,
+    STATUS_ACTIVE,
+    STATUS_NO_SERVICE,
     TRANSPORT_TYPE_BUS,
     TRANSPORT_TYPE_ICONS,
     TRANSPORT_TYPE_LABELS,
@@ -105,12 +105,50 @@ async def async_setup_entry(
     )
 
 
-class SilentBusSensor(CoordinatorEntity, SensorEntity):
-    """Representation of a Israel Transportation sensor."""
+class IsraelTransportSensorBase(CoordinatorEntity, SensorEntity):
+    """Shared behaviour of the line and train-route countdown sensors.
+
+    The state is a countdown in minutes, so it has no state_class: long-term
+    statistics of a countdown are meaningless and only grow the database.
+    """
 
     _attr_has_entity_name = True
     _attr_device_class = SensorDeviceClass.DURATION
-    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = UnitOfTime.MINUTES
+    # Change on every poll; recording them would write a row per poll.
+    _unrecorded_attributes = frozenset({ATTR_UPCOMING_ARRIVALS, ATTR_LAST_UPDATE})
+
+    coordinator: SilentBusCoordinator
+    _route_key: str
+
+    @property
+    def native_value(self) -> int | None:
+        """Return minutes until the next arrival, or None if there is none."""
+        next_arrival = self.coordinator.get_next_arrival(self._route_key)
+        if next_arrival is None:
+            return None
+        return next_arrival["minutes_until"]
+
+    def _arrival_attributes(self) -> dict[str, Any]:
+        """Return the status, last poll time and next-arrival attributes."""
+        next_arrival = self.coordinator.get_next_arrival(self._route_key)
+        last_success = self.coordinator.last_update_success_time
+        attributes: dict[str, Any] = {
+            ATTR_STATUS: STATUS_ACTIVE if next_arrival else STATUS_NO_SERVICE,
+            ATTR_LAST_UPDATE: last_success.isoformat() if last_success else None,
+        }
+        if next_arrival:
+            attributes[ATTR_NEXT_ARRIVAL] = next_arrival["arrival_time"]
+            attributes[ATTR_REAL_TIME] = next_arrival["is_realtime"]
+            attributes[ATTR_DIRECTION] = next_arrival["direction"]
+        all_arrivals = self.coordinator.get_line_data(self._route_key)
+        if all_arrivals:
+            attributes[ATTR_UPCOMING_ARRIVALS] = all_arrivals
+        return attributes
+
+
+class SilentBusSensor(IsraelTransportSensorBase):
+    """Next arrival of one bus or light-rail line at a stop."""
 
     def __init__(
         self,
@@ -120,120 +158,47 @@ class SilentBusSensor(CoordinatorEntity, SensorEntity):
         line_number: str,
         transport_type: str = TRANSPORT_TYPE_BUS,
     ) -> None:
-        """Initialize the sensor.
-
-        Args:
-            coordinator: Data update coordinator
-            station_id: Station ID
-            station_name: Station name
-            line_number: Bus/Light Rail line number
-            transport_type: Type of transport (bus/light_rail)
-        """
+        """Initialize the sensor for one line at one stop (stop_code)."""
         super().__init__(coordinator)
-
         self._station_id = station_id
         self._station_name = station_name
         self._line_number = line_number
-        self._transport_type = transport_type
-
-        # Set icon based on transport type
-        self._attr_icon = TRANSPORT_TYPE_ICONS.get(transport_type, "mdi:bus")
-
-        # Set unique ID
-        self._attr_unique_id = f"{DOMAIN}_{station_id}_{line_number}"
-
-        # Set device info
+        self._route_key = line_number
         transport_label = TRANSPORT_TYPE_LABELS.get(transport_type, "Bus")
+
+        self._attr_icon = TRANSPORT_TYPE_ICONS.get(transport_type, "mdi:bus")
+        self._attr_unique_id = f"{DOMAIN}_{station_id}_{line_number}"
+        # Only a suggestion for new entities; the registry keeps existing ids.
+        self.entity_id = (
+            f"sensor.{transport_type}_{station_id}_line_{slugify(line_number)}"
+        )
         self._attr_device_info = {
             "identifiers": {(DOMAIN, f"{station_id}")},
-            "name": f"{transport_label} Station {station_name}",
+            "name": station_name,
             "manufacturer": "Israel Transportation",
-            "model": f"{transport_label} Stop",
+            "model": f"{transport_label} Stop {station_id}",
         }
-
-        # Use translation key for entity name; fallback display name via translation placeholders
+        # The name comes from translations ("Line 5" / "קו 5").
         self._attr_translation_key = "bus_line"
         self._attr_translation_placeholders = {"line_number": line_number}
-        self._attr_name = f"Line {line_number}"
-
-    @property
-    def native_value(self) -> Optional[int]:
-        """Return the state of the sensor.
-
-        Returns:
-            Minutes until next arrival, or None if no data
-        """
-        next_arrival = self.coordinator.get_next_arrival(self._line_number)
-
-        if next_arrival is None:
-            return None
-
-        return next_arrival["minutes_until"]
-
-    @property
-    def native_unit_of_measurement(self) -> str:
-        """Return the unit of measurement.
-
-        Returns:
-            Unit string
-        """
-        return "min"
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Return additional state attributes.
-
-        Returns:
-            Dictionary of attributes
-        """
-        next_arrival = self.coordinator.get_next_arrival(self._line_number)
-        all_arrivals = self.coordinator.get_line_data(self._line_number)
-
-        attributes = {
+        """Return the line, stop and arrival attributes."""
+        return {
             ATTR_LINE_NUMBER: self._line_number,
             ATTR_STATION_ID: self._station_id,
             ATTR_STATION_NAME: self._station_name,
             ATTR_ATTRIBUTION: ATTRIBUTION_GOV,
-            ATTR_LAST_UPDATE: dt_util.now().isoformat(),
+            **self._arrival_attributes(),
         }
 
-        if next_arrival:
-            attributes[ATTR_NEXT_ARRIVAL] = next_arrival["arrival_time"]
-            attributes[ATTR_REAL_TIME] = next_arrival["is_realtime"]
-            attributes[ATTR_DIRECTION] = next_arrival["direction"]
 
-        if all_arrivals:
-            attributes[ATTR_UPCOMING_ARRIVALS] = all_arrivals
+class SilentBusTrainSensor(IsraelTransportSensorBase):
+    """Next departure on a train route."""
 
-        return attributes
-
-    @property
-    def available(self) -> bool:
-        """Return if entity is available.
-
-        Returns:
-            True if coordinator has data
-        """
-        # Entity is available if coordinator is available
-        return self.coordinator.last_update_success
-
-    @property
-    def entity_registry_enabled_default(self) -> bool:
-        """Return if entity should be enabled by default.
-
-        Returns:
-            True to enable by default
-        """
-        return True
-
-
-class SilentBusTrainSensor(CoordinatorEntity, SensorEntity):
-    """Representation of a train route sensor."""
-
-    _attr_has_entity_name = True
     _attr_icon = "mdi:train"
-    _attr_device_class = SensorDeviceClass.DURATION
-    _attr_state_class = SensorStateClass.MEASUREMENT
+    _route_key = "train_route"
 
     def __init__(
         self,
@@ -243,104 +208,37 @@ class SilentBusTrainSensor(CoordinatorEntity, SensorEntity):
         from_station_name: str,
         to_station_name: str,
     ) -> None:
-        """Initialize the sensor.
-
-        Args:
-            coordinator: Data update coordinator
-            from_station: Origin station ID
-            to_station: Destination station ID
-            from_station_name: Origin station name
-            to_station_name: Destination station name
-        """
+        """Initialize the sensor for one origin/destination pair."""
         super().__init__(coordinator)
-
         self._from_station = from_station
         self._to_station = to_station
         self._from_station_name = from_station_name
         self._to_station_name = to_station_name
 
-        # Set unique ID
         self._attr_unique_id = f"{DOMAIN}_train_{from_station}_{to_station}"
-
-        # Set device info
+        # Only a suggestion for new entities; the registry keeps existing ids.
+        self.entity_id = f"sensor.train_{from_station}_{to_station}"
         self._attr_device_info = {
             "identifiers": {(DOMAIN, f"train_{from_station}_{to_station}")},
-            "name": f"Train Route {from_station_name} → {to_station_name}",
+            "name": f"{from_station_name} → {to_station_name}",
             "manufacturer": "Israel Transportation",
             "model": "Train Route",
         }
-
-        # Use translation key for entity name
+        # The name comes from translations ("Next Train" / "רכבת הבאה").
         self._attr_translation_key = "next_train"
-        self._attr_name = "Next Train"
-
-    @property
-    def native_value(self) -> Optional[int]:
-        """Return the state of the sensor.
-
-        Returns:
-            Minutes until next departure, or None if no data
-        """
-        next_departure = self.coordinator.get_next_arrival("train_route")
-
-        if next_departure is None:
-            return None
-
-        return next_departure["minutes_until"]
-
-    @property
-    def native_unit_of_measurement(self) -> str:
-        """Return the unit of measurement.
-
-        Returns:
-            Unit string
-        """
-        return "min"
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Return additional state attributes.
-
-        Returns:
-            Dictionary of attributes
-        """
-        next_departure = self.coordinator.get_next_arrival("train_route")
-        all_departures = self.coordinator.get_line_data("train_route")
-
+        """Return the route and departure attributes."""
         attributes = {
             "from_station": self._from_station,
             "to_station": self._to_station,
             "from_station_name": self._from_station_name,
             "to_station_name": self._to_station_name,
             ATTR_ATTRIBUTION: ATTRIBUTION_RAIL,
-            ATTR_LAST_UPDATE: dt_util.now().isoformat(),
+            **self._arrival_attributes(),
         }
-
+        next_departure = self.coordinator.get_next_arrival(self._route_key)
         if next_departure:
-            attributes[ATTR_NEXT_ARRIVAL] = next_departure["arrival_time"]
-            attributes[ATTR_REAL_TIME] = next_departure["is_realtime"]
-            attributes[ATTR_DIRECTION] = next_departure["direction"]
             attributes["duration_minutes"] = next_departure.get("duration_minutes")
-
-        if all_departures:
-            attributes[ATTR_UPCOMING_ARRIVALS] = all_departures
-
         return attributes
-
-    @property
-    def available(self) -> bool:
-        """Return if entity is available.
-
-        Returns:
-            True if coordinator has data
-        """
-        return self.coordinator.last_update_success
-
-    @property
-    def entity_registry_enabled_default(self) -> bool:
-        """Return if entity should be enabled by default.
-
-        Returns:
-            True to enable by default
-        """
-        return True

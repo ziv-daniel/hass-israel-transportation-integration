@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- New `status` attribute on every line and train sensor: `active` when there is an upcoming arrival, `no_service` when the last poll worked but the line has none (for example after the last bus of the night). The state stays `unknown` then, and automations can now tell "no more buses" from a problem (#77).
+
+### Changed
+- Sensor names follow the Home Assistant language again: with Hebrew they show "קו 5" / "רכבת הבאה". A hardcoded English name used to override the translation (#77).
+- Devices are named after the station ("<station>", or "<from> → <to>" for a train route) instead of "Bus Station <station>". The stop number moved to the device model. New sensors get ids from the stop number, like `sensor.bus_24068_line_249` and `sensor.train_9600_3700`; existing entity ids don't change (#77).
+- Much less database growth: `last_update` is now the time of the last successful poll (it was the time the state was written), and `last_update` and `upcoming_arrivals` are no longer recorded. The sensors no longer have `state_class: measurement`, since long-term statistics of a countdown aren't useful. Home Assistant may show a one-time repair offering to delete the old statistics; it's safe to accept (#77).
+
 ## [1.1.4] - 2026-11-24
 
 ### Fixed
