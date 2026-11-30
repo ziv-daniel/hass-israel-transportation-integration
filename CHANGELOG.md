@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.5] - 2026-11-30
+
 ### Added
 - New `status` attribute on every line and train sensor: `active` when there is an upcoming arrival, `no_service` when the last poll worked but the line has none (for example after the last bus of the night). The state stays `unknown` then, and automations can now tell "no more buses" from a problem (#77).
 
